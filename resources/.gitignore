@@ -1,0 +1,10 @@
+# Downloaded by scripts/mac/setup_soundfont.sh (FluidR3_GM.sf2 alone is 142 MB —
+# over GitHub's 100 MB file limit, so it can never be committed).
+soundfonts/*.sf2
+# scripts/mac/setup_instruments*.sh fill instruments/; only the user drop-in folder is
+# tracked (instruments/* not instruments/ — a fully-ignored dir can't have
+# children re-included).
+instruments/*
+!instruments/custom/
+# Downloaded by scripts/mac/setup_plugins.sh + setup_effects.sh (VST3 bundles, ~75 MB).
+plugins/

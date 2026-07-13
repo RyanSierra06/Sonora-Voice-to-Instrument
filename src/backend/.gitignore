@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+output/*.wav
+output/*.mid
+bin/sfizz_render
+bin/vst_render
+build_engine/
+.DS_Store

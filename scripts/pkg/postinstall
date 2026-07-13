@@ -1,0 +1,57 @@
+#!/bin/bash
+# macOS installer package postinstall — runs as root after the pkg lays down
+# /Applications/Sonora.app and the staged backend payload.
+#
+# It sets up Sonora's Python backend for the logged-in user (venv + instrument
+# content) under ~/Library/Application Support/Sonora, clears the app's download
+# quarantine, and cleans up the staging payload. Best-effort: it never fails the
+# install (exit 0) so a content-download hiccup can't abort it — the app
+# degrades gracefully and the user can re-run the installer to retry.
+set -u
+
+STAGE="/Library/Application Support/Sonora-installer"
+LOG="/tmp/sonora_pkg_install.log"
+
+# The user actually logged in at the GUI (the pkg script itself runs as root).
+CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null)
+if [ -z "$CONSOLE_USER" ] || [ "$CONSOLE_USER" = "root" ]; then
+    CONSOLE_USER=$(ls -l /dev/console 2>/dev/null | awk '{print $3}')
+fi
+
+{
+    echo "=== Sonora pkg postinstall $(date) ==="
+    echo "console user: ${CONSOLE_USER:-<none>}"
+    if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+        # Run the heavy setup AS THE USER: venv shebangs, Homebrew, and the
+        # per-user ~/Library install root all need the user's context, not root's.
+        sudo -u "$CONSOLE_USER" -H /bin/bash \
+            "$STAGE/scripts/pkg/pkg_user_setup.sh" "$STAGE"
+        echo "per-user setup exit: $?"
+    else
+        echo "WARNING: could not determine the logged-in user; skipping backend setup."
+        echo "The app will set nothing up until the installer is re-run from a GUI login."
+    fi
+
+    # The app is already at /Applications (pkg payload). Clear the download
+    # quarantine so it launches with no Gatekeeper warning.
+    xattr -dr com.apple.quarantine "/Applications/Sonora.app" 2>/dev/null || true
+
+    # Make the freshly installed app show up in Spotlight / Cmd+Space right away,
+    # instead of only after a system rescan or the user's first manual launch. Two
+    # steps, both in the console user's context (the Launch Services DB is per-user):
+    #   1. lsregister -f  — register the bundle with Launch Services.
+    #   2. mdimport        — ask Spotlight to index the bundle so it's a search hit.
+    # Best-effort. (This can't repair a machine whose whole Spotlight index is
+    # corrupt — that needs `sudo mdutil -E -a` — but it covers a healthy index.)
+    if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+        LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        sudo -u "$CONSOLE_USER" -H "$LSREGISTER" -f "/Applications/Sonora.app" 2>/dev/null || true
+        sudo -u "$CONSOLE_USER" -H /usr/bin/mdimport "/Applications/Sonora.app" 2>/dev/null || true
+    fi
+
+    # Remove the staging payload (its contents were copied into ~/Library).
+    rm -rf "$STAGE"
+    echo "=== postinstall done ==="
+} >>"$LOG" 2>&1
+
+exit 0

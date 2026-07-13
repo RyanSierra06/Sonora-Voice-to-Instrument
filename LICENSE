@@ -1,0 +1,30 @@
+Sonora License
+
+Copyright (c) 2026 Ryan Sierra
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software") to use, copy,
+and modify the Software for personal, educational, and other non-commercial
+purposes, subject to the following conditions:
+
+1. The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+2. Commercial use — including selling the Software, offering it as a paid
+   product or service, or bundling it into a commercial offering — requires
+   prior written permission from the copyright holder.
+
+3. The Software bundles and/or downloads third-party components (including but
+   not limited to JUCE, the signalsmith DSP libraries, FluidSynth, FreePats,
+   FluidR3, Surge XT, Dragonfly Reverb, sfizz, and various soundfonts and
+   instrument sample packs). Each of these retains its own license, and nothing
+   in this license grants any rights beyond what those upstream licenses allow.
+   See modules/README.md, the LICENSE.txt files under modules/, resources/
+   credits, and the setup scripts under scripts/ for the applicable terms.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

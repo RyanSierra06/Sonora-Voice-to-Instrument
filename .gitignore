@@ -1,0 +1,26 @@
+# Build output
+build/
+cmake_output.log
+*.log
+
+# Packaged distributables (scripts/mac/build_pkg.sh)
+dist/
+
+# JUCE framework — re-cloned automatically by scripts/mac/build.sh into modules/juce
+modules/juce/
+
+# Local Claude Code workspace (includes internal docs under .claude/docs/)
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+src/backend/.venv/
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/

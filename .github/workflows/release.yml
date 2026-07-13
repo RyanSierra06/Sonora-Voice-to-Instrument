@@ -1,0 +1,350 @@
+name: Release
+
+# Builds the downloadable Sonora distributables. Push a tag like v0.1.0 to build
+# and attach them to a GitHub Release; use "Run workflow" (workflow_dispatch) to
+# build artifacts without cutting a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-14   # Apple Silicon runner
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          # The runner image ships aws/tap untrusted; newer Homebrew prints a tap-trust
+          # warning on every command. We don't use it — untap to keep logs clean.
+          brew untap aws/tap 2>/dev/null || true
+          brew install portaudio pkg-config
+
+      - name: Cache JUCE
+        id: cache-juce
+        uses: actions/cache@v5
+        with:
+          path: modules/juce
+          key: juce-8.0.12
+
+      - name: Clone JUCE
+        if: steps.cache-juce.outputs.cache-hit != 'true'
+        run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git modules/juce
+
+      - name: Configure and build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target Sonora SonoraResources vst_render -j3
+
+      - name: Cache sfizz render engine
+        id: cache-sfizz
+        uses: actions/cache@v5
+        with:
+          path: src/backend/bin/sfizz_render
+          key: sfizz-${{ hashFiles('scripts/mac/setup_engine.sh') }}-${{ runner.arch }}
+
+      - name: Build sfizz render engine
+        if: steps.cache-sfizz.outputs.cache-hit != 'true'
+        run: bash scripts/mac/setup_engine.sh || echo "sfizz build failed — packaging with SoundFont fallback"
+
+      - name: Fetch bundled runtimes (self-hosted mirror)
+        run: |
+          # Python 3.12 + fluidsynth + ffmpeg ride inside the .pkg so a fresh Mac
+          # (no Homebrew, no Python, no dev tools) runs fully — the analogue of the
+          # Windows installer's bundled runtimes. All from our Sonora-BuildTools mirror.
+          git clone --filter=blob:none --sparse --depth 1 \
+            https://github.com/RyanSierra06/Sonora-BuildTools.git _buildtools
+          git -C _buildtools sparse-checkout set macos
+          mkdir -p dist/macruntime/bin
+          tar -xzf _buildtools/macos/cpython-*-aarch64-apple-darwin-install_only.tar.gz -C dist/macruntime
+          cp -R _buildtools/macos/fluidsynth/. dist/macruntime/bin/
+          cp _buildtools/macos/ffmpeg _buildtools/macos/ffprobe dist/macruntime/bin/
+          chmod +x dist/macruntime/bin/fluidsynth dist/macruntime/bin/ffmpeg dist/macruntime/bin/ffprobe
+          rm -rf _buildtools
+
+      - name: Build installer package
+        run: bash scripts/mac/build_pkg.sh
+
+      - name: Verify the package
+        run: |
+          PKG="dist/Sonora-macOS-arm64.pkg"
+          test -f "$PKG"
+          # Expand and assert the postinstall + key payload files are present.
+          pkgutil --expand-full "$PKG" _pkgcheck
+          test -f _pkgcheck/Sonora-component.pkg/Scripts/postinstall
+          STAGE="_pkgcheck/Sonora-component.pkg/Payload/Library/Application Support/Sonora-installer"
+          test -f "$STAGE/src/backend/cli/cli_convert.py"
+          test -f "$STAGE/src/backend/bin/vst_render"
+          test -f "$STAGE/scripts/pkg/pkg_user_setup.sh"
+          test -f "$STAGE/scripts/mac/uninstall.sh"
+          test -f "$STAGE/scripts/lib/install_common.sh"
+          APP="_pkgcheck/Sonora-component.pkg/Payload/Applications/Sonora.app"
+          test -x "$APP/Contents/MacOS/Sonora"
+          # Fresh-Mac guarantees: bundled runtimes present + runnable, and the app
+          # must not reference Homebrew/local paths (it would die at launch).
+          test -x "$STAGE/python/bin/python3" && "$STAGE/python/bin/python3" --version
+          test -x "$STAGE/bin/fluidsynth" && "$STAGE/bin/fluidsynth" --version | head -1
+          test -x "$STAGE/bin/ffmpeg" && "$STAGE/bin/ffmpeg" -version | head -1
+          test -x "$STAGE/bin/ffprobe"
+          if otool -L "$APP/Contents/MacOS/Sonora" | grep -E '/opt/homebrew|/usr/local'; then
+            echo "ERROR: app still references Homebrew paths"; exit 1
+          fi
+          rm -rf _pkgcheck
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Sonora-macOS-arm64-pkg
+          path: dist/Sonora-macOS-arm64.pkg
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/Sonora-macOS-arm64.pkg
+          # Install directions (incl. the one-time Gatekeeper/SmartScreen
+          # approval) — both jobs write the same body, so order doesn't matter.
+          body_path: .github/RELEASE_NOTES.md
+
+  windows:
+    name: Windows (x64)
+    # Pin the stable VS 2022 image. windows-latest has drifted to VS 18 (2026
+    # preview) whose 14.51 MSVC toolset miscompiles the Windows SDK headers via
+    # JUCE's include pattern; windows-2022 ships a stable 14.4x toolset that builds
+    # JUCE cleanly (verified locally).
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache JUCE
+        id: cache-juce
+        uses: actions/cache@v5
+        with:
+          path: modules/juce
+          key: juce-8.0.12
+
+      - name: Clone JUCE
+        if: steps.cache-juce.outputs.cache-hit != 'true'
+        run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git modules/juce
+
+      - name: Cache vcpkg (PortAudio)
+        uses: actions/cache@v5
+        with:
+          # Restoring the built port lets the install step below skip rebuilding PortAudio.
+          # NOTE: hardcode C:\vcpkg — the ${{ env.X }} context does NOT see runner-injected
+          # env vars like VCPKG_INSTALLATION_ROOT (only vars from `env:` blocks), so an
+          # expression here would expand empty and cache nothing. C:\vcpkg is the fixed
+          # location on GitHub's windows-2022 image.
+          path: |
+            C:\vcpkg\installed
+            C:\vcpkg\packages
+          key: vcpkg-portaudio-x64-windows-${{ runner.os }}-v2
+
+      - name: Install PortAudio (vcpkg)
+        shell: pwsh
+        run: |
+          # On a cache hit the port is already built; `vcpkg install` still spends ~1 min
+          # re-planning, so skip it when the installed lib is present.
+          if (Test-Path "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\lib\portaudio.lib") {
+            Write-Host "PortAudio already installed (cache hit) - skipping vcpkg install"
+          } else {
+            vcpkg install portaudio:x64-windows
+          }
+
+      - name: Detect Windows SDK (< 26100)
+        id: sdk
+        shell: pwsh
+        run: |
+          # The real Windows-build fix is the signalsmith-dsp include path (a bundled
+          # windows.h shadowed the SDK's — see CMakeLists.txt). As a mild hedge we still
+          # target a Windows SDK below 26100; it's pinned into the MSVC dev env below
+          # (which drives Ninja's SDK selection).
+          $inc = "C:\Program Files (x86)\Windows Kits\10\Include"
+          $sdks = Get-ChildItem $inc -Recurse -Filter windows.h -ErrorAction SilentlyContinue |
+            ForEach-Object { if ($_.FullName -match '\\Include\\(10\.0\.\d+\.\d+)\\um\\windows\.h$') { $matches[1] } }
+          Write-Host "SDKs with real headers: $([string]::Join(', ', ($sdks | Sort-Object -Unique)))"
+          $sysver = $sdks | Where-Object { [version]$_ -lt [version]'10.0.26100.0' } |
+                    Sort-Object { [version]$_ } | Select-Object -Last 1
+          Write-Host "Chosen SDK: $sysver"
+          "ver=$sysver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Set up MSVC (x64) + pinned SDK
+        # Puts cl/link on PATH and sets the SDK env for the Ninja build below. Pinned to
+        # the stable windows-2022 toolchain (no VS 18 / 14.51 preview drift). Inline
+        # replacement for ilammy/msvc-dev-cmd (stuck on deprecated node20): run
+        # vcvarsall for the arch + pinned SDK, then export only the env vars it changed.
+        shell: pwsh
+        run: |
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "vswhere found no VS installation with the C++ x64 toolset" }
+          Write-Host "Using Visual Studio at: $vs"
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $lines = cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" x64 ${{ steps.sdk.outputs.ver }} > nul 2>&1 && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvarsall.bat failed" }
+          $changed = 0
+          foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              $name = $Matches[1]; $value = $Matches[2]
+              if (-not $before.ContainsKey($name) -or $before[$name] -ne $value) {
+                "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+                $changed++
+              }
+            }
+          }
+          Write-Host "Exported $changed MSVC dev env vars (SDK ${{ steps.sdk.outputs.ver }})"
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+        with:
+          disable_annotations: true
+
+      - name: Configure and build
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          # Ninja compiles each source as a separate command across all cores, and sccache
+          # caches the objects between runs (GitHub Actions cache) so unchanged JUCE/frontend
+          # sources aren't recompiled — this is what brings the Windows build near the macOS
+          # job. First run is cold (full compile, seeds the cache); later runs are warm.
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build build --parallel --target Sonora SonoraResources vst_render
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+          sccache --show-stats
+
+      - name: Cache sfizz render engine
+        id: cache-sfizz
+        uses: actions/cache@v5
+        with:
+          path: src/backend/bin/sfizz_render.exe
+          key: sfizz-win-${{ hashFiles('scripts/win/setup_engine.ps1') }}
+
+      - name: Build sfizz render engine
+        if: steps.cache-sfizz.outputs.cache-hit != 'true'
+        continue-on-error: true   # Optional engine — app degrades to the SoundFont path.
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/win/setup_engine.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Host 'sfizz build failed — packaging with SoundFont fallback' }
+
+      - name: Fetch bundled Python 3.12
+        shell: pwsh
+        run: |
+          nuget install python -Version 3.12.7 -ExcludeVersion -OutputDirectory "$env:RUNNER_TEMP/pynuget"
+          "SONORA_PYTHON_DIR=$env:RUNNER_TEMP/pynuget/python/tools" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch FluidSynth + ffmpeg (bundled native tools)
+        shell: pwsh
+        run: |
+          # Both come from our self-hosted mirror (github.com/RyanSierra06/Sonora-BuildTools)
+          # so releases never depend on third-party release pages. The FFmpeg zip is over
+          # GitHub's 100 MB file limit, so the mirror stores it in chunks joined here.
+          $rawBT = "https://raw.githubusercontent.com/RyanSierra06/Sonora-BuildTools/main/windows"
+          Invoke-WebRequest "$rawBT/fluidsynth-2.4.6-win10-x64.zip" -OutFile "$env:RUNNER_TEMP/fs.zip"
+          Expand-Archive "$env:RUNNER_TEMP/fs.zip" "$env:RUNNER_TEMP/fluidsynth" -Force
+          $fsbin = (Get-ChildItem -Recurse -Path "$env:RUNNER_TEMP/fluidsynth" -Filter fluidsynth.exe | Select-Object -First 1).Directory.FullName
+          "SONORA_FLUIDSYNTH_DIR=$fsbin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $ffParts = @('aa', 'ab', 'ac')
+          foreach ($p in $ffParts) {
+            Invoke-WebRequest "$rawBT/ffmpeg-win64-gpl/ffmpeg-master-latest-win64-gpl.zip.part-$p" -OutFile "$env:RUNNER_TEMP/ff.zip.part-$p"
+          }
+          $ffOut = [IO.File]::Create("$env:RUNNER_TEMP/ff.zip")
+          foreach ($p in $ffParts) {
+            $bytes = [IO.File]::ReadAllBytes("$env:RUNNER_TEMP/ff.zip.part-$p")
+            $ffOut.Write($bytes, 0, $bytes.Length)
+          }
+          $ffOut.Close()
+          Expand-Archive "$env:RUNNER_TEMP/ff.zip" "$env:RUNNER_TEMP/ffmpeg" -Force
+          $fmbin = (Get-ChildItem -Recurse -Path "$env:RUNNER_TEMP/ffmpeg" -Filter ffmpeg.exe | Select-Object -First 1).Directory.FullName
+          "SONORA_FFMPEG_DIR=$fmbin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/win/build_installer.ps1 `
+            -PythonDir "$env:SONORA_PYTHON_DIR" `
+            -FluidSynthDir "$env:SONORA_FLUIDSYNTH_DIR" `
+            -FfmpegDir "$env:SONORA_FFMPEG_DIR"
+
+      - name: Cache pip wheels
+        uses: actions/cache@v5
+        with:
+          # The installer's post-install builds the venv and `pip install -r
+          # requirements.txt` (librosa/numpy/scipy...) — cache the wheels so the verify
+          # step doesn't re-download them each run.
+          path: ~\AppData\Local\pip\Cache
+          key: pip-${{ runner.os }}-${{ hashFiles('src/backend/pipeline/requirements.txt') }}
+          restore-keys: pip-${{ runner.os }}-
+
+      - name: Content-download smoke test
+        shell: pwsh
+        run: |
+          # The real installs download 1-2 GB post-install, but CI installs with content
+          # DISABLED (fast venv-only self-test below). Exercise the download mechanism
+          # itself here on a tiny file so a regression (e.g. the PS 5.1 progress-bar
+          # slowdown that made the installer look hung) is caught without pulling 1-2 GB.
+          . scripts/win/_content_lib.ps1
+          $dest = Join-Path $env:RUNNER_TEMP 'smoke_trap_kit.sf2'
+          if (Test-Path $dest) { Remove-Item -Force $dest }
+          $ok = Get-SonoraDownload 'https://raw.githubusercontent.com/RyanSierra06/Sonora-Soundfonts/main/HS-TR-808-Drums.sf2' $dest 'trap_kit.sf2 (smoke test)'
+          if (-not $ok -or -not (Test-Path $dest) -or (Get-Item $dest).Length -lt 100000) {
+            throw "content download smoke test failed (curl/IWR path broken?)"
+          }
+          Write-Host ("smoke download OK: {0:N1} KB" -f ((Get-Item $dest).Length / 1KB))
+
+      - name: Verify installer (silent install + venv self-test)
+        shell: pwsh
+        run: |
+          $setup = "dist/Sonora-Setup-x64.exe"
+          if (-not (Test-Path $setup)) { throw "installer not built" }
+          # Silent install WITHOUT the big content download (fast self-test): deselect
+          # the content task so the -SkipContent post-install path runs (venv only).
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log','/MERGETASKS=!setupcontent,!desktopicon'
+          Write-Host "===== Inno install.log (tail) ====="
+          if (Test-Path install.log) { Get-Content install.log -Tail 40 | ForEach-Object { Write-Host $_ } }
+          Write-Host "===== install_common.ps1 transcript ====="
+          $t = Join-Path $env:TEMP 'sonora_install.log'
+          if (Test-Path $t) { Get-Content $t | ForEach-Object { Write-Host $_ } } else { Write-Host "(no transcript at $t)" }
+          Write-Host "===== %APPDATA%\Sonora tree (2 levels) ====="
+          $root = Join-Path $env:APPDATA 'Sonora'
+          if (Test-Path $root) { Get-ChildItem $root -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object { Write-Host $_.FullName } } else { Write-Host "(no %APPDATA%\Sonora)" }
+          $pip = Join-Path $root 'src\backend\.venv\pip-install.log'
+          if (Test-Path $pip) { Write-Host "===== pip-install.log (tail) ====="; Get-Content $pip -Tail 25 | ForEach-Object { Write-Host $_ } }
+          Write-Host "=================================================="
+          $vpy = Join-Path $root 'src\backend\.venv\Scripts\python.exe'
+          if (-not (Test-Path $vpy)) { throw "venv python missing after install: $vpy" }
+          & $vpy -c "import librosa, pedalboard, numpy; print('imports OK')"
+          if ($LASTEXITCODE -ne 0) { throw "venv import self-test failed" }
+          # The prebuilt engines must be staged into the install root.
+          if (-not (Test-Path (Join-Path $root 'src\backend\bin\vst_render.exe'))) { throw "vst_render.exe not installed" }
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Sonora-windows-x64-setup
+          path: dist/Sonora-Setup-x64.exe
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/Sonora-Setup-x64.exe
+          # Install directions (incl. the one-time Gatekeeper/SmartScreen
+          # approval) — both jobs write the same body, so order doesn't matter.
+          body_path: .github/RELEASE_NOTES.md
