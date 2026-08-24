@@ -51,7 +51,7 @@ Developer prompt needed) and auto-detect vcpkg (including `%USERPROFILE%\vcpkg`)
 ## 1. Clone
 
 ```bash
-git clone https://github.com/RyanSierra06/Sonora.git
+git clone https://github.com/RyanSierra06/Sonora-Voice-to-Instrument.git Sonora
 cd Sonora
 ```
 

@@ -11,7 +11,7 @@ FL-Studio-style editor for layering, per-clip effects, and playback.
 
 ### Option A — Download the installer (recommended, Apple Silicon)
 
-1. Go to the [**Releases**](https://github.com/RyanSierra06/Sonora/releases) page
+1. Go to the [**Releases**](https://github.com/RyanSierra06/Sonora-Voice-to-Instrument/releases) page
    and download `Sonora-macOS-arm64.pkg`.
 2. Double-click it to run the installer. The **first time**, macOS may say it's
    from an "unidentified developer" (Sonora isn't notarized yet) — see
@@ -30,7 +30,7 @@ FL-Studio-style editor for layering, per-clip effects, and playback.
 
 ### Windows — Download the installer (recommended, 64-bit)
 
-1. Go to the [**Releases**](https://github.com/RyanSierra06/Sonora/releases) page
+1. Go to the [**Releases**](https://github.com/RyanSierra06/Sonora-Voice-to-Instrument/releases) page
    and download `Sonora-Setup-x64.exe`.
 2. Run it. The **first time**, Windows **SmartScreen** may say *"Windows protected
    your PC"* (Sonora isn't code-signed yet) — see
@@ -49,7 +49,7 @@ Works on both Apple Silicon and Intel. Requires the Xcode Command Line Tools
 (`xcode-select --install`) and [Homebrew](https://brew.sh).
 
 ```bash
-git clone https://github.com/RyanSierra06/Sonora.git
+git clone https://github.com/RyanSierra06/Sonora-Voice-to-Instrument.git Sonora
 cd Sonora
 scripts/mac/install.sh
 ```

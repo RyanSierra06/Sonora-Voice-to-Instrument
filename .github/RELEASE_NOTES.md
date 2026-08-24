@@ -31,7 +31,7 @@ scripts"**, so give it a few minutes. Then launch **Sonora** from Applications
 or the Dock — no warning this time.
 
 > On an Intel Mac, build from source instead — see the
-> [README](https://github.com/RyanSierra06/Sonora#option-b--build-and-install-from-source).
+> [README](https://github.com/RyanSierra06/Sonora-Voice-to-Instrument#option-b--build-and-install-from-source).
 
 ## Windows (64-bit)
 
